@@ -1,0 +1,12 @@
+prefix                  = "nirmaan"
+location                = "centralindia"
+app_domain              = "nirmaan.example.com"
+repository_url          = "https://github.com/YOUR_ORG/nirmaan-beneficiary-360.git"
+vm_admin_username       = "azureuser"
+vm_admin_ssh_public_key = "ssh-ed25519 AAAA..."
+vm_size                 = "Standard_B2s"
+data_disk_size_gb       = 50
+storage_account_name    = "nirmaanfiles123456"
+backend_image           = "ghcr.io/YOUR_ORG/nirmaan-backend"
+frontend_image          = "ghcr.io/YOUR_ORG/nirmaan-frontend"
+allowed_ssh_cidr        = "YOUR_PUBLIC_IP_ADDRESS/32"
