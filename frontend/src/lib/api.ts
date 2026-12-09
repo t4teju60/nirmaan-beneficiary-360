@@ -1,0 +1,3 @@
+export const API=process.env.NEXT_PUBLIC_API_URL||'http://localhost:4000/api/v1';
+export async function api<T=any>(path:string,init?:RequestInit):Promise<T>{const token=typeof window!=='undefined'?localStorage.getItem('nirmaan_token'):null;const r=await fetch(`${API}${path}`,{...init,headers:{'Content-Type':'application/json',...(token?{Authorization:`Bearer ${token}`} : {}),...(init?.headers||{})},cache:'no-store'});const data=await r.json().catch(()=>({message:r.statusText}));if(!r.ok)throw new Error(typeof data.message==='string'?data.message:JSON.stringify(data));return data as T;}
+export function initials(a:string,b:string){return `${a?.[0]||''}${b?.[0]||''}`.toUpperCase()}

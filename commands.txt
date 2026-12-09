@@ -1,0 +1,23 @@
+docker exec -it nirmaan-postgres sh -c 'echo "POSTGRES_USER=$POSTGRES_USER"; echo "POSTGRES_DB=$POSTGRES_DB"'
+docker exec -it nirmaan-postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+\du
+ALTER ROLE nirmaan WITH LOGIN PASSWORD 'Nirmaan@123';
+
+docker compose up -d --force-recreate backend
+
+
+
+
+npx prisma generate
+
+
+npm uninstall prisma @prisma/client
+npm install --save-exact @prisma/client@6
+
+
+
+docker compose exec postgres psql -U nirmaan -d nirmaan
+
+
+
+docker compose ps

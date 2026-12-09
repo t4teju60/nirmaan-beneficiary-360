@@ -1,0 +1,248 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  CENTRAL_ADMIN
+  PROGRAM_MANAGER
+  FIELD_OFFICER
+}
+
+enum EnrollmentStatus {
+  ENROLLED
+  IN_PROGRESS
+  COMPLETED
+  WITHDRAWN
+}
+
+enum RecommendationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  ENROLLED
+  INCOMPLETE
+}
+
+enum EventType {
+  BENEFICIARY_CREATED
+  ENROLLED
+  STATUS_CHANGED
+  MILESTONE_RECORDED
+  ELIGIBILITY_EVALUATED
+  RECOMMENDATION_APPROVED
+  RECOMMENDATION_REJECTED
+  NOTE_ADDED
+}
+
+model User {
+  id                String        @id @default(uuid()) @db.Uuid
+  name              String
+  email             String        @unique
+  passwordHash      String
+  role              Role          @default(FIELD_OFFICER)
+  programAssignments UserProgram[]
+  projectAssignments ProjectUser[]
+  enrollments       Enrollment[]  @relation("EnrollmentOwner")
+  auditLogs         AuditLog[]
+  createdAt         DateTime      @default(now())
+}
+
+model Program {
+  id               String             @id @default(uuid()) @db.Uuid
+  code             String             @unique
+  name             String
+  category         String
+  description      String
+  isActive         Boolean            @default(true)
+  sortOrder        Int                @default(0)
+  projectLinks     ProjectProgram[]
+  eligibilityRules EligibilityRule[]
+  userAssignments  UserProgram[]
+  enrollments      Enrollment[]
+  recommendations EligibilityResult[]
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+}
+
+model UserProgram {
+  userId    String  @db.Uuid
+  programId String  @db.Uuid
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  program   Program @relation(fields: [programId], references: [id], onDelete: Cascade)
+
+  @@id([userId, programId])
+}
+
+model Project {
+  id             String               @id @default(uuid()) @db.Uuid
+  code           String               @unique
+  name           String
+  description    String               @default("")
+  isActive       Boolean              @default(true)
+  programLinks   ProjectProgram[]
+  beneficiaries ProjectBeneficiary[]
+  enrollments    Enrollment[]
+  recommendations EligibilityResult[]
+  userAssignments ProjectUser[]
+  createdAt      DateTime             @default(now())
+  updatedAt      DateTime             @updatedAt
+}
+
+model ProjectProgram {
+  projectId String  @db.Uuid
+  programId String  @db.Uuid
+  sortOrder Int     @default(0)
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  program   Program @relation(fields: [programId], references: [id], onDelete: Cascade)
+  @@id([projectId, programId])
+  @@index([programId])
+}
+
+model ProjectBeneficiary {
+  projectId     String      @db.Uuid
+  beneficiaryId String      @db.Uuid
+  assignedAt    DateTime    @default(now())
+  notes         String?
+  project       Project     @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  beneficiary   Beneficiary @relation(fields: [beneficiaryId], references: [id], onDelete: Cascade)
+  @@id([projectId, beneficiaryId])
+  @@index([beneficiaryId])
+}
+
+model ProjectUser {
+  projectId String  @db.Uuid
+  userId    String  @db.Uuid
+  project   Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user      User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  @@id([projectId, userId])
+  @@index([userId])
+}
+
+model Beneficiary {
+  id               String             @id @default(uuid()) @db.Uuid
+  beneficiaryCode  String             @unique
+  externalId       String?            @unique
+  firstName        String
+  lastName         String
+  dateOfBirth      DateTime?
+  gender           String?
+  phone            String?
+  email            String?
+  location         String?
+  educationLevel   String?
+  consentRecorded  Boolean            @default(false)
+  guardianConsent  Boolean            @default(false)
+  identityStatus   String             @default("VERIFIED")
+  enrollments      Enrollment[]
+  projectMemberships ProjectBeneficiary[]
+  documents        Document[]
+  events           JourneyEvent[]
+  recommendations EligibilityResult[]
+  createdAt        DateTime           @default(now())
+  updatedAt        DateTime           @updatedAt
+
+  @@index([phone])
+  @@index([email])
+  @@index([firstName, lastName])
+}
+
+model Enrollment {
+  id             String           @id @default(uuid()) @db.Uuid
+  beneficiaryId  String           @db.Uuid
+  programId      String           @db.Uuid
+  projectId      String?          @db.Uuid
+  status         EnrollmentStatus @default(ENROLLED)
+  enrollmentDate DateTime         @default(now())
+  completionDate DateTime?
+  assignedUserId String?          @db.Uuid
+  notes          String?
+  programData    Json?
+  beneficiary    Beneficiary      @relation(fields: [beneficiaryId], references: [id])
+  program        Program          @relation(fields: [programId], references: [id])
+  project        Project?         @relation(fields: [projectId], references: [id])
+  assignedUser   User?            @relation("EnrollmentOwner", fields: [assignedUserId], references: [id])
+  events         JourneyEvent[]
+  documents      Document[]
+
+  @@unique([beneficiaryId, programId, projectId])
+  @@index([programId, status])
+  @@index([projectId, status])
+}
+
+model JourneyEvent {
+  id            String       @id @default(uuid()) @db.Uuid
+  beneficiaryId String       @db.Uuid
+  enrollmentId  String?      @db.Uuid
+  type          EventType
+  title         String
+  description   String?
+  metadata      Json?
+  actorId       String?      @db.Uuid
+  createdAt     DateTime     @default(now())
+  beneficiary   Beneficiary  @relation(fields: [beneficiaryId], references: [id])
+  enrollment    Enrollment?  @relation(fields: [enrollmentId], references: [id])
+
+  @@index([beneficiaryId, createdAt])
+}
+
+model EligibilityRule {
+  id          String   @id @default(uuid()) @db.Uuid
+  programId   String   @db.Uuid
+  name        String
+  description String?
+  conditions  Json
+  isActive    Boolean  @default(true)
+  program     Program  @relation(fields: [programId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+}
+
+model EligibilityResult {
+  id                String               @id @default(uuid()) @db.Uuid
+  beneficiaryId     String               @db.Uuid
+  programId         String               @db.Uuid
+  projectId         String?              @db.Uuid
+  status            RecommendationStatus @default(PENDING)
+  matchedConditions Json
+  missingConditions Json
+  explanation       String
+  evaluatedAt       DateTime             @default(now())
+  reviewedBy        String?              @db.Uuid
+  reviewedAt        DateTime?
+  beneficiary       Beneficiary          @relation(fields: [beneficiaryId], references: [id])
+  program           Program              @relation(fields: [programId], references: [id])
+  project           Project?             @relation(fields: [projectId], references: [id])
+
+  @@index([status, evaluatedAt])
+  @@index([projectId, status, evaluatedAt])
+}
+
+model Document {
+  id            String      @id @default(uuid()) @db.Uuid
+  beneficiaryId String      @db.Uuid
+  enrollmentId  String?     @db.Uuid
+  documentType  String
+  fileName      String
+  mimeType      String
+  sizeBytes     Int
+  storageKey    String
+  checksum      String?
+  uploadedAt    DateTime    @default(now())
+  beneficiary   Beneficiary @relation(fields: [beneficiaryId], references: [id])
+  enrollment    Enrollment? @relation(fields: [enrollmentId], references: [id])
+}
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  userId     String?  @db.Uuid
+  action     String
+  entityType String
+  entityId   String
+  details    Json?
+  createdAt  DateTime @default(now())
+  user       User?    @relation(fields: [userId], references: [id])
+}

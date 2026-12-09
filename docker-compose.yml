@@ -1,0 +1,34 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: nirmaan-postgres
+    environment:
+      POSTGRES_DB: nirmaan
+      POSTGRES_USER: nirmaan
+      POSTGRES_PASSWORD: Nirmaan@123
+    ports: ["5432:5432"]
+    volumes: ["nirmaan_pgdata:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nirmaan -d nirmaan"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  backend:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql://nirmaan:Nirmaan@123@postgres:5432/nirmaan?schema=public
+      JWT_SECRET: local-development-secret-change-before-deploy
+      PORT: 4000
+      CORS_ORIGIN: http://localhost:3000
+    ports: ["4000:4000"]
+    depends_on:
+      postgres: {condition: service_healthy}
+    command: sh -c "npx prisma db push && npx prisma db seed && npm run start:prod"
+  frontend:
+    build: ./frontend
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:4000/api/v1
+    ports: ["3000:3000"]
+    depends_on: [backend]
+volumes:
+  nirmaan_pgdata:

@@ -1,0 +1,56 @@
+#cloud-config
+package_update: true
+package_upgrade: true
+
+packages:
+  - ca-certificates
+  - curl
+  - git
+
+write_files:
+  - path: /opt/nirmaan-setup.sh
+    permissions: '0755'
+    content: |
+      #!/bin/bash
+      set -euo pipefail
+
+      install -m 0755 -d /opt/nirmaan-beneficiary-360
+      chown -R ${vm_admin_username}:${vm_admin_username} /opt/nirmaan-beneficiary-360
+
+      curl -fsSL https://get.docker.com | sh
+      usermod -aG docker ${vm_admin_username}
+
+      if [ -b /dev/disk/azure/scsi1/lun0 ] && ! findmnt -rn -S /dev/disk/azure/scsi1/lun0 >/dev/null; then
+          mkfs -t ext4 -F /dev/disk/azure/scsi1/lun0
+          mkdir -p /mnt/nirmaan-data
+          mount /dev/disk/azure/scsi1/lun0 /mnt/nirmaan-data
+          echo '/dev/disk/azure/scsi1/lun0 /mnt/nirmaan-data ext4 defaults,nofail 0 2' >> /etc/fstab
+      fi
+
+      mkdir -p /var/lib/docker
+      if ! findmnt -rn /var/lib/docker >/dev/null; then
+          mkdir -p /mnt/nirmaan-data/docker
+          mount --bind /mnt/nirmaan-data/docker /var/lib/docker
+          echo '/mnt/nirmaan-data/docker /var/lib/docker none bind,nofail 0 0' >> /etc/fstab
+          systemctl restart docker
+      fi
+
+      if [ ! -d /opt/nirmaan-beneficiary-360/.git ]; then
+          sudo -u ${vm_admin_username} git clone ${repository_url} /opt/nirmaan-beneficiary-360
+      fi
+
+      cat > /opt/nirmaan-beneficiary-360/.env.production <<'ENVIRONMENT'
+APP_DOMAIN=${app_domain}
+CORS_ORIGIN=https://${app_domain}
+POSTGRES_DB=nirmaan
+POSTGRES_USER=nirmaan
+POSTGRES_PASSWORD=${postgres_password}
+DATABASE_URL=postgresql://nirmaan:${postgres_password}@postgres:5432/nirmaan?schema=public
+JWT_SECRET=${jwt_secret}
+BACKEND_IMAGE=${backend_image}:latest
+FRONTEND_IMAGE=${frontend_image}:latest
+ENVIRONMENT
+      chmod 600 /opt/nirmaan-beneficiary-360/.env.production
+
+runcmd:
+    - [/opt/nirmaan-setup.sh]
