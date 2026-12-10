@@ -1,4 +1,3 @@
-
 FROM python:3.12-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -7,21 +6,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 WORKDIR /app
 
-# Copy dependency definition and application code
-COPY backend/pyproject.toml backend/pyproject.toml
-COPY backend/app backend/app
+COPY pyproject.toml ./
+COPY app/ ./app/
+COPY datagen/ ./datagen/
 
-# Install Python package
-RUN pip install --no-cache-dir -e ./backend
+RUN pip install --no-cache-dir -e .
 
-# Copy remaining backend files
-COPY backend/ backend/
-
-# Copy datagen directory to /app/datagen
-COPY backend/datagen/ datagen/
-
-WORKDIR /app/backend
+COPY . .
 
 EXPOSE 8000
 
-# Keep your existing CMD here
+# Keep your existing CMD unchanged
+CMD ["sh", "-c", "python -m app.cli migrate && python -m app.cli seed-reference && uvicorn app.main:app --host 0.0.0.0 --port 8000"]
