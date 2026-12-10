@@ -1,41 +1,20 @@
-node_modules/
-.next/
-dist/
-coverage/
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+backend/nirmaan.db*
+backend/storage/
+datagen/out/
+frontend/node_modules/
+frontend/dist/
+*.tsbuildinfo
+frontend/test-results/
+frontend/playwright-report/
 .env
-.env.local
-*.log
-
 .DS_Store
-Thumbs.db
-
-postgres-data/
-uploads/
-.terraform
-
-
-# Terraform directories
-.terraform/
-**/.terraform/*
-
-# Terraform state files
-*.tfstate
-*.tfstate.*
-
-# Terraform crash logs
-crash.log
-crash.*.log
-
-# Sensitive variable files
-*.tfvars
-*.tfvars.json
-
-# Override files
-override.tf
-override.tf.json
-*_override.tf
-*_override.tf.json
-
-# CLI configuration
-.terraformrc
-terraform.rc
+.github/modernize/
+datagen/fixture/
+deploy/.azure-secrets

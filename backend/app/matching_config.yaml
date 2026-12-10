@@ -1,0 +1,63 @@
+# Matching weights and thresholds (plan section 8). Log-likelihood style: positive = evidence for
+# "same person", negative = evidence against. Thresholds can also be overridden at runtime from
+# Settings -> Matching (stored in the app_setting table).
+
+thresholds:
+  auto: 9.0        # score >= auto AND independent corroboration -> auto-link
+  review: 5.5      # review <= score < auto -> review queue; below -> new master
+  cluster_conflict: 0.0   # a member pair scoring below this blocks joining two clusters automatically
+  max_review_per_record: 3      # keep only the strongest review candidates per incoming record
+
+blocking:
+  max_block_size: 400     # keys shared by more records than this are skipped as too common
+
+weights:
+  aadhaar_equal: 10.0
+  aadhaar_conflict: -8.0
+  email_equal: 5.0
+  phone_equal: 3.0
+  portal_id_equal: 8.0          # same portal + same portal ID (re-uploads / later exports)
+  name_ge_095: 4.0
+  name_085_095: 2.5
+  name_070_085: 1.0
+  name_lt_070: -2.0
+  name_initials: 2.0            # initials on one side agree with full tokens on the other
+  dob_exact: 4.0
+  dob_day_month_swapped: 2.5
+  dob_year_typo: 2.0            # same day+month, year off by one (common data-entry typo)
+  dob_same_year: 1.0            # same year (and month, if both are full dates)
+  dob_year_within_1: 0.5        # year-precision record vs a year one off
+  dob_conflict: -3.0
+  age_consistent: 0.5           # age-only / year-only vs DOB within +/-1 year
+  age_conflict: -3.0            # birth years differ by 3 or more
+  guardian_ge_085: 2.5
+  guardian_conflict: -1.0       # both present and clearly different (< 0.5)
+  gender_equal: 0.5
+  gender_conflict: -3.0
+  village_equal: 1.5
+  village_fuzzy: 1.0
+  district_equal: 1.0
+  district_conflict: -0.5       # people move
+  state_equal: 0.5
+  state_conflict: -0.5
+  implausible_timeline: -5.0
+  sibling_guard: -6.0           # same household, different first name, different DOB
+  twin_guard: -10.0             # same household, different first name, same DOB
+
+guards:
+  first_name_max: 0.6           # twin guard: same household + same DOB + first-name similarity below this
+  sibling_first_name_max: 0.75  # sibling guard: same household + DOB not agreeing + names below this
+  household_signals: 2          # of {guardian, phone, village} that must agree to call it one household
+
+# Name evidence is weaker for very common names (Fellegi-Sunter style frequency adjustment):
+# penalty = per_doubling * log2(records_with_same_name_key / min_records), capped.
+name_frequency:
+  min_records: 3
+  per_doubling: 0.8
+  max_penalty: 2.5
+
+# Minimum age at enrollment start used by the plausibility check
+min_age:
+  SA: 3
+  SD: 14
+  IH: 14

@@ -1,34 +1,24 @@
+# Local test only, not used in Azure.
 services:
-  postgres:
-    image: postgres:16-alpine
-    container_name: nirmaan-postgres
-    environment:
-      POSTGRES_DB: nirmaan
-      POSTGRES_USER: nirmaan
-      POSTGRES_PASSWORD: Nirmaan@123
-    ports: ["5432:5432"]
-    volumes: ["nirmaan_pgdata:/var/lib/postgresql/data"]
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U nirmaan -d nirmaan"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
   backend:
-    build: ./backend
+    build: { context: ., dockerfile: backend/Dockerfile }
+    env_file: [ .env ]
     environment:
-      DATABASE_URL: postgresql://nirmaan:Nirmaan@123@postgres:5432/nirmaan?schema=public
-      JWT_SECRET: local-development-secret-change-before-deploy
-      PORT: 4000
-      CORS_ORIGIN: http://localhost:3000
-    ports: ["4000:4000"]
-    depends_on:
-      postgres: {condition: service_healthy}
-    command: sh -c "npx prisma db push && npx prisma db seed && npm run start:prod"
+      DATABASE_URL: sqlite:///./nirmaan.db
+      UPLOAD_DIR: /data/storage
+      OCR_GROUND_TRUTH_PATH: /app/datagen/out/scans/ocr_ground_truth.json
+    ports: [ "8000:8000" ]
+    volumes: [ uploads:/data/storage, ./backend/nirmaan.db:/app/backend/nirmaan.db, ./datagen/out:/app/datagen/out ]
+
   frontend:
-    build: ./frontend
+    image: node:22-alpine
+    working_dir: /app
+    command: sh -c "npm install --legacy-peer-deps --no-audit --no-fund && npm run dev -- --host 0.0.0.0"
     environment:
-      NEXT_PUBLIC_API_URL: http://localhost:4000/api/v1
-    ports: ["3000:3000"]
-    depends_on: [backend]
+      VITE_API_PROXY: http://backend:8000
+    ports: [ "5173:5173" ]
+    volumes: [ ./frontend:/app, /app/node_modules ]
+    depends_on: [ backend ]
+
 volumes:
-  nirmaan_pgdata:
+  uploads:

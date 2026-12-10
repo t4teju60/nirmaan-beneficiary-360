@@ -1,0 +1,119 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: #f4f7fb;
+    color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Subtle custom scrollbar */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.45);
+    border-radius: 9999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(100, 116, 139, 0.65);
+  }
+}
+
+@keyframes fadeSlideUp {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes softPulse {
+
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@layer components {
+  .animate-page-in {
+    animation: fadeSlideUp 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+  }
+
+  .card {
+    @apply bg-white rounded-2xl border border-slate-200/80 shadow-[0_1px_3px_rgba(15,23,42,0.04),0_6px_20px_rgba(15,23,42,0.03)] transition-shadow duration-200;
+  }
+
+  .card:hover {
+    @apply shadow-[0_2px_6px_rgba(15,23,42,0.05),0_10px_28px_rgba(15,23,42,0.05)];
+  }
+
+  .btn {
+    @apply inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 md:py-1.5 text-sm font-medium transition-all duration-150 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 cursor-pointer;
+  }
+
+  .btn-primary {
+    @apply inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 md:py-1.5 text-sm font-medium transition-all duration-150 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 cursor-pointer bg-gradient-to-r from-blue-600 to-indigo-600 text-white shadow-sm shadow-blue-600/20 hover:from-blue-500 hover:to-indigo-500 hover:shadow-md hover:shadow-blue-600/25;
+  }
+
+  .btn-secondary {
+    @apply inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 md:py-1.5 text-sm font-medium transition-all duration-150 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 cursor-pointer bg-white text-slate-700 border border-slate-200/90 shadow-xs hover:bg-slate-50 hover:border-slate-300 hover:text-slate-900;
+  }
+
+  .btn-danger {
+    @apply inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 md:py-1.5 text-sm font-medium transition-all duration-150 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 cursor-pointer bg-gradient-to-r from-rose-600 to-red-600 text-white shadow-sm shadow-rose-600/20 hover:from-rose-500 hover:to-red-500;
+  }
+
+  .btn-success {
+    @apply inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 md:py-1.5 text-sm font-medium transition-all duration-150 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed disabled:active:scale-100 cursor-pointer bg-gradient-to-r from-emerald-600 to-teal-600 text-white shadow-sm shadow-emerald-600/20 hover:from-emerald-500 hover:to-teal-500;
+  }
+
+  .input {
+    @apply w-full rounded-lg border border-slate-200/90 bg-white px-3 py-2 md:py-1.5 text-base md:text-sm text-slate-800 placeholder:text-slate-400 shadow-2xs transition-all duration-150 focus:outline-none focus:border-blue-400 focus:ring-4 focus:ring-blue-500/10;
+  }
+
+  .label {
+    @apply block text-xs font-semibold text-slate-600 mb-1 tracking-wide;
+  }
+
+  .th {
+    @apply px-3.5 py-2.5 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-500 bg-slate-50/90 border-b border-slate-200/80 first:rounded-tl-lg last:rounded-tr-lg;
+  }
+
+  .td {
+    @apply px-3.5 py-3 text-sm text-slate-700 border-b border-slate-100/90;
+  }
+
+  tbody tr {
+    @apply transition-colors duration-100 hover:bg-blue-50/35;
+  }
+
+  .badge {
+    @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ring-1 ring-inset;
+  }
+
+  .h1 {
+    @apply text-2xl font-bold tracking-tight text-slate-900;
+  }
+
+  .h2 {
+    @apply text-base font-semibold tracking-tight text-slate-800;
+  }
+}
