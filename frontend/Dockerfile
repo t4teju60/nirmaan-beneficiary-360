@@ -7,8 +7,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 
 # Install dependencies and fail clearly if lockfile is inconsistent
-RUN npm ci
-
+RUN npm ci --verbose
 # Copy frontend source
 COPY . .
 
