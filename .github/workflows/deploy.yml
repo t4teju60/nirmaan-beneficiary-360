@@ -10,6 +10,7 @@ permissions:
   packages: write
   id-token: write
 
+# Prevent overlapping deployment workflows and Azure VM Run Command calls.
 concurrency:
   group: application-deploy-${{ github.repository }}
   cancel-in-progress: false
@@ -23,16 +24,11 @@ jobs:
       IMAGE_FRONTEND: ${{ vars.GHCR_FRONTEND_IMAGE || format('{0}/nirmaan-frontend', github.repository_owner) }}
       AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP || 'nirmaan-rg' }}
       AZURE_VM_NAME: ${{ vars.AZURE_VM_NAME || 'nirmaan-vm' }}
+      REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}.git
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
-      - name: Validate deployment files
-        shell: bash
-        run: |
-          test -f docker-compose-prod.yaml || { echo "Missing docker-compose-prod.yaml in repository root"; exit 1; }
-          test -f caddy/Caddyfile || { echo "Missing caddy/Caddyfile; Compose mounts this file into Caddy"; exit 1; }
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -49,40 +45,13 @@ jobs:
         uses: azure/CLI@v2
         with:
           inlineScript: |
-            set -euo pipefail
+            set -e
             IP=$(az vm list-ip-addresses \
               --resource-group "$AZURE_RESOURCE_GROUP" \
               --name "$AZURE_VM_NAME" \
               --query '[0].virtualMachine.network.publicIpAddresses[0].ipAddress' -o tsv)
-            test -n "$IP" || { echo "Could not resolve Azure VM public IP"; exit 1; }
+            test -n "$IP"
             echo "ip=$IP" >> "$GITHUB_OUTPUT"
-
-      # Run Command executes as root on the VM. It installs Docker if needed,
-      # but deliberately does not assume that the application directory exists.
-      - name: Bootstrap Docker on Azure VM
-        uses: azure/CLI@v2
-        with:
-          inlineScript: |
-            set -euo pipefail
-            az vm run-command invoke \
-              --resource-group "$AZURE_RESOURCE_GROUP" \
-              --name "$AZURE_VM_NAME" \
-              --command-id RunShellScript \
-              --scripts 'set -eu
-            export DEBIAN_FRONTEND=noninteractive
-            apt-get update
-            apt-get install -y ca-certificates curl git
-            if ! command -v docker >/dev/null 2>&1; then
-              curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
-              sh /tmp/get-docker.sh
-              rm -f /tmp/get-docker.sh
-            fi
-            if ! docker compose version >/dev/null 2>&1; then
-              apt-get install -y docker-compose-plugin
-            fi
-            systemctl enable --now docker
-            docker --version
-            docker compose version'
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -111,83 +80,145 @@ jobs:
             ${{ env.REGISTRY }}/${{ env.IMAGE_FRONTEND }}:latest
             ${{ env.REGISTRY }}/${{ env.IMAGE_FRONTEND }}:${{ github.sha }}
 
+      # One VM Run Command handles setup, clone, deploy and validation.
+      # This avoids overlapping Azure VM Run Command extension executions.
       - name: Deploy containers to Azure VM
         uses: azure/CLI@v2
+        env:
+          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
+          GHCR_PAT: ${{ secrets.GHCR_PAT }}
+          VM_PUBLIC_IP: ${{ steps.vm-ip.outputs.ip }}
+          PUBLIC_REPOSITORY_URL: ${{ env.REPOSITORY_URL }}
+          BACKEND_IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_BACKEND }}
+          FRONTEND_IMAGE: ${{ env.REGISTRY }}/${{ env.IMAGE_FRONTEND }}
         with:
           inlineScript: |
-            set -euo pipefail
-            az vm run-command invoke \
-              --resource-group "$AZURE_RESOURCE_GROUP" \
-              --name "$AZURE_VM_NAME" \
-              --command-id RunShellScript \
-              --scripts 'set -eu
+            set -e
+            test -n "$GHCR_USERNAME"
+            test -n "$GHCR_PAT"
+            test -n "$VM_PUBLIC_IP"
+            test -n "$PUBLIC_REPOSITORY_URL"
+
+            # Base64 avoids shell quoting problems when passing credentials to the VM.
+            GHCR_USERNAME_B64=$(printf '%s' "$GHCR_USERNAME" | base64 -w0)
+            GHCR_PAT_B64=$(printf '%s' "$GHCR_PAT" | base64 -w0)
+            REPOSITORY_URL_B64=$(printf '%s' "$PUBLIC_REPOSITORY_URL" | base64 -w0)
+            VM_IP_B64=$(printf '%s' "$VM_PUBLIC_IP" | base64 -w0)
+            BACKEND_IMAGE_B64=$(printf '%s' "$BACKEND_IMAGE" | base64 -w0)
+            FRONTEND_IMAGE_B64=$(printf '%s' "$FRONTEND_IMAGE" | base64 -w0)
+
+            VM_SCRIPT=$(cat <<'VM_SCRIPT_EOF'
+            set -eu
+
+            GHCR_USERNAME=$(printf '%s' "$GHCR_USERNAME_B64" | base64 -d)
+            GHCR_TOKEN=$(printf '%s' "$GHCR_PAT_B64" | base64 -d)
+            REPOSITORY_URL=$(printf '%s' "$REPOSITORY_URL_B64" | base64 -d)
+            VM_IP=$(printf '%s' "$VM_IP_B64" | base64 -d)
+            BACKEND_IMAGE=$(printf '%s' "$BACKEND_IMAGE_B64" | base64 -d)
+            FRONTEND_IMAGE=$(printf '%s' "$FRONTEND_IMAGE_B64" | base64 -d)
+
             APP_DIR=/opt/nirmaan-beneficiary-360
-            VM_IP="${{ steps.vm-ip.outputs.ip }}"
-            BACKEND_IMAGE="ghcr.io/${{ env.IMAGE_BACKEND }}:${{ github.sha }}"
-            FRONTEND_IMAGE="ghcr.io/${{ env.IMAGE_FRONTEND }}:${{ github.sha }}"
+            ENV_BACKUP=/tmp/nirmaan-env.production
 
-            test -n "$VM_IP"
-            install -d -m 0755 "$APP_DIR"
+            echo "Installing/verifying Docker, Compose and Git..."
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y ca-certificates curl git
 
-            # Populate the VM directory from the repository. REPOSITORY_URL is
-            # the same repository URL already used by the Terraform cloud-init.
-            if [ ! -d "$APP_DIR/.git" ]; then
-              if [ -z "${{ secrets.REPOSITORY_URL }}" ]; then
-                echo "REPOSITORY_URL GitHub secret is required to clone the application repository."
-                exit 1
-              fi
-              rmdir "$APP_DIR" 2>/dev/null || true
-              git clone --depth 1 "${{ secrets.REPOSITORY_URL }}" "$APP_DIR"
+            if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+              curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
+              sh /tmp/get-docker.sh
+              rm -f /tmp/get-docker.sh
+            fi
+
+            systemctl enable --now docker
+            docker --version
+            docker compose version
+
+            echo "Cloning/updating the public repository without GitHub credentials..."
+            if [ -d "$APP_DIR/.git" ]; then
+              git -C "$APP_DIR" remote set-url origin "$REPOSITORY_URL"
+              GIT_TERMINAL_PROMPT=0 git -C "$APP_DIR" -c credential.helper= pull --ff-only origin main
             else
-              git -C "$APP_DIR" fetch --depth 1 origin main
-              git -C "$APP_DIR" reset --hard origin/main
+              if [ -f "$APP_DIR/.env.production" ]; then
+                cp "$APP_DIR/.env.production" "$ENV_BACKUP"
+              fi
+              rm -rf "$APP_DIR"
+              mkdir -p /opt
+              GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --depth 1 --branch main "$REPOSITORY_URL" "$APP_DIR"
+              if [ -f "$ENV_BACKUP" ]; then
+                cp "$ENV_BACKUP" "$APP_DIR/.env.production"
+                rm -f "$ENV_BACKUP"
+              fi
             fi
 
             cd "$APP_DIR"
-            test -f docker-compose-prod.yaml || { echo "docker-compose-prod.yaml was not found in $APP_DIR"; exit 1; }
-            test -f caddy/Caddyfile || { echo "caddy/Caddyfile was not found; Caddy cannot start without it"; exit 1; }
-            test -f .env.production || { echo ".env.production is missing. VM cloud-init must create it with the database password and JWT secret; do not deploy with empty credentials."; exit 1; }
+            test -f docker-compose-prod.yaml
+            test -f .env.production || {
+              echo "ERROR: .env.production is missing. Check the Terraform/cloud-init configuration."
+              exit 1
+            }
 
-            # Update only the deployment-specific values. Preserve DB credentials
-            # and other application settings created by Terraform cloud-init.
-            sed -i "/^APP_DOMAIN=/d;/^CORS_ORIGIN=/d;/^BACKEND_IMAGE=/d;/^FRONTEND_IMAGE=/d" .env.production
-            printf "APP_DOMAIN=%s\nCORS_ORIGIN=http://%s\nBACKEND_IMAGE=%s\nFRONTEND_IMAGE=%s\n" \
-              "$VM_IP" "$VM_IP" "$BACKEND_IMAGE" "$FRONTEND_IMAGE" >> .env.production
-            chmod 600 .env.production
+            upsert_env() {
+              key="$1"
+              value="$2"
+              if grep -q "^${key}=" .env.production; then
+                sed -i "s|^${key}=.*|${key}=${value}|" .env.production
+              else
+                printf '%s=%s\n' "$key" "$value" >> .env.production
+              fi
+            }
 
-            printf %s "${{ secrets.GHCR_PAT }}" | docker login ghcr.io \
-              -u "${{ secrets.GHCR_USERNAME }}" --password-stdin
+            echo "Configuring application image names and VM URL..."
+            upsert_env APP_DOMAIN "$VM_IP"
+            upsert_env CORS_ORIGIN "http://$VM_IP"
+            upsert_env BACKEND_IMAGE "$BACKEND_IMAGE"
+            upsert_env FRONTEND_IMAGE "$FRONTEND_IMAGE"
 
+            echo "Logging in to GHCR and deploying containers..."
+            printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USERNAME" --password-stdin
             docker compose --env-file .env.production -f docker-compose-prod.yaml config --quiet
             docker compose --env-file .env.production -f docker-compose-prod.yaml pull
             docker compose --env-file .env.production -f docker-compose-prod.yaml up -d --remove-orphans
             docker compose --env-file .env.production -f docker-compose-prod.yaml ps
-            docker image prune -f'
 
-      - name: Wait for application and validate
-        uses: azure/CLI@v2
-        with:
-          inlineScript: |
-            set -euo pipefail
-            az vm run-command invoke \
-              --resource-group "$AZURE_RESOURCE_GROUP" \
-              --name "$AZURE_VM_NAME" \
-              --command-id RunShellScript \
-              --scripts 'set -eu
-            APP_DIR=/opt/nirmaan-beneficiary-360
-            for attempt in $(seq 1 30); do
+            echo "Waiting for application endpoints..."
+            attempt=1
+            while [ "$attempt" -le 30 ]; do
               login_status=$(curl --max-time 5 -s -o /dev/null -w "%{http_code}" http://127.0.0.1/login || true)
               api_status=$(curl --max-time 5 -s -o /dev/null -w "%{http_code}" http://127.0.0.1/api/v1/projects || true)
               echo "Attempt $attempt: login=$login_status API=$api_status"
 
-              if { [ "$login_status" = "200" ] || [ "$login_status" = "301" ] || [ "$login_status" = "302" ] || [ "$login_status" = "401" ]; } \
-                && { [ "$api_status" = "200" ] || [ "$api_status" = "401" ]; }; then
-                exit 0
-              fi
+              case "$login_status" in
+                200|302|401)
+                  case "$api_status" in
+                    200|401) echo "Application validation succeeded."; exit 0 ;;
+                  esac
+                  ;;
+              esac
+
+              attempt=$((attempt + 1))
               sleep 10
             done
 
-            echo "Application health check failed. Container status and recent logs:"
-            docker compose --env-file "$APP_DIR/.env.production" -f "$APP_DIR/docker-compose-prod.yaml" ps
-            docker compose --env-file "$APP_DIR/.env.production" -f "$APP_DIR/docker-compose-prod.yaml" logs --tail=100
-            exit 1'
+            echo "ERROR: Application did not become healthy. Recent container logs:"
+            docker compose --env-file .env.production -f docker-compose-prod.yaml logs --tail=100 || true
+            docker compose --env-file .env.production -f docker-compose-prod.yaml ps || true
+            exit 1
+            VM_SCRIPT_EOF
+            )
+
+            VM_SCRIPT="GHCR_USERNAME_B64='$GHCR_USERNAME_B64'
+            GHCR_PAT_B64='$GHCR_PAT_B64'
+            REPOSITORY_URL_B64='$REPOSITORY_URL_B64'
+            VM_IP_B64='$VM_IP_B64'
+            BACKEND_IMAGE_B64='$BACKEND_IMAGE_B64'
+            FRONTEND_IMAGE_B64='$FRONTEND_IMAGE_B64'
+            $VM_SCRIPT"
+
+            az vm run-command invoke \
+              --resource-group "$AZURE_RESOURCE_GROUP" \
+              --name "$AZURE_VM_NAME" \
+              --command-id RunShellScript \
+              --scripts "$VM_SCRIPT" \
+              --output json
