@@ -5,7 +5,7 @@ WORKDIR /app
 COPY backend/pyproject.toml backend/pyproject.toml
 COPY backend/app backend/app
 RUN pip install --no-cache-dir -e "backend"
-COPY backend backend
+COPY ../backend backend
 COPY datagen datagen
 WORKDIR /app/backend
 EXPOSE 8000
