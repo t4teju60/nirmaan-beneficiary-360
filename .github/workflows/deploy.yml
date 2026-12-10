@@ -77,11 +77,10 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: ./frontend
-          # The browser calls the API through Caddy on the same host.
-          # A relative URL avoids localhost and hard-coded VM IP problems.
+          file: ./frontend/Dockerfile
+          push: true
           build-args: |
             NEXT_PUBLIC_API_URL=/api/v1
-          push: true
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_FRONTEND }}:latest
             ${{ env.REGISTRY }}/${{ env.IMAGE_FRONTEND }}:${{ github.sha }}

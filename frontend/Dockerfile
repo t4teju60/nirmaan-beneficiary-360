@@ -1,18 +1,27 @@
+
 FROM node:20-alpine AS build
 
 WORKDIR /app
 
-COPY package*.json ./
-RUN npm install
+# Copy package manifests first for better layer caching
+COPY package.json package-lock.json ./
 
+# Install dependencies and fail clearly if lockfile is inconsistent
+RUN npm ci
+
+# Copy frontend source
 COPY . .
 
-ARG NEXT_PUBLIC_API_URL=http://localhost:4000/api/v1
-ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+# API URL: use same-origin Caddy reverse proxy in production
+ARG NEXT_PUBLIC_API_URL=/api/v1
+ENV NEXT_PUBLIC_API_URL=${NEXT_PUBLIC_API_URL}
 
+# Build Next.js application
+ENV NODE_ENV=production
 RUN npm run build
 
-FROM node:20-alpine
+# Production runtime
+FROM node:20-alpine AS runtime
 
 WORKDIR /app
 
