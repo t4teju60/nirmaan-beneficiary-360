@@ -21,6 +21,8 @@ jobs:
       REGISTRY: ghcr.io
       IMAGE_BACKEND: ${{ vars.GHCR_BACKEND_IMAGE || format('{0}/nirmaan-backend', github.repository_owner) }}
       IMAGE_FRONTEND: ${{ vars.GHCR_FRONTEND_IMAGE || format('{0}/nirmaan-frontend', github.repository_owner) }}
+      AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP || 'nirmaan-rg' }}
+      AZURE_VM_NAME: ${{ vars.AZURE_VM_NAME || 'nirmaan-vm' }}
 
     steps:
       - name: Checkout
@@ -42,11 +44,35 @@ jobs:
         with:
           inlineScript: |
             IP=$(az vm list-ip-addresses \
-              --resource-group '${{ vars.AZURE_RESOURCE_GROUP || 'nirmaan-rg' }}' \
-              --name '${{ vars.AZURE_VM_NAME || 'nirmaan-vm' }}' \
+              --resource-group "$AZURE_RESOURCE_GROUP" \
+              --name "$AZURE_VM_NAME" \
               --query '[0].virtualMachine.network.publicIpAddresses[0].ipAddress' -o tsv)
             test -n "$IP"
             echo "ip=$IP" >> "$GITHUB_OUTPUT"
+
+      # Run Command executes as root. No interactive SSH or manual Docker setup.
+      - name: Bootstrap and verify Docker on Azure VM
+        uses: azure/CLI@v2
+        with:
+          inlineScript: |
+            az vm run-command invoke \
+              --resource-group "$AZURE_RESOURCE_GROUP" \
+              --name "$AZURE_VM_NAME" \
+              --command-id RunShellScript \
+              --scripts 'set -euo pipefail
+            if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
+              apt-get update
+              apt-get install -y ca-certificates curl
+              curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
+              sh /tmp/get-docker.sh
+              rm -f /tmp/get-docker.sh
+            fi
+            systemctl enable --now docker
+            docker --version
+            docker compose version
+            test -d /opt/nirmaan-beneficiary-360
+            test -f /opt/nirmaan-beneficiary-360/docker-compose-prod.yaml
+            test -f /opt/nirmaan-beneficiary-360/.env.production'
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -80,19 +106,29 @@ jobs:
         with:
           inlineScript: |
             az vm run-command invoke \
-              --resource-group '${{ vars.AZURE_RESOURCE_GROUP || 'nirmaan-rg' }}' \
-              --name '${{ vars.AZURE_VM_NAME || 'nirmaan-vm' }}' \
+              --resource-group "$AZURE_RESOURCE_GROUP" \
+              --name "$AZURE_VM_NAME" \
               --command-id RunShellScript \
               --scripts 'set -euo pipefail
-            cd /opt/nirmaan-beneficiary-360
-            if [ -d .git ]; then git pull --ff-only; fi
+            APP_DIR=/opt/nirmaan-beneficiary-360
+            cd "$APP_DIR"
+            if [ -d .git ]; then
+              git pull --ff-only
+            fi
+
             VM_IP="${{ steps.vm-ip.outputs.ip }}"
             test -n "$VM_IP"
+
             sed -i "/^APP_DOMAIN=/d;/^CORS_ORIGIN=/d" .env.production
             printf "APP_DOMAIN=%s\nCORS_ORIGIN=http://%s\n" "$VM_IP" "$VM_IP" >> .env.production
-            printf %s "${{ secrets.GHCR_PAT }}" | docker login ghcr.io -u "${{ secrets.GHCR_USERNAME }}" --password-stdin
-            docker compose --env-file .env.production -f docker-compose.prod.yml pull
-            docker compose --env-file .env.production -f docker-compose.prod.yml up -d --remove-orphans
+
+            printf %s "${{ secrets.GHCR_PAT }}" | docker login ghcr.io \
+              -u "${{ secrets.GHCR_USERNAME }}" --password-stdin
+
+            docker compose --env-file .env.production -f docker-compose-prod.yaml config --quiet
+            docker compose --env-file .env.production -f docker-compose-prod.yaml pull
+            docker compose --env-file .env.production -f docker-compose-prod.yaml up -d --remove-orphans
+            docker compose --env-file .env.production -f docker-compose-prod.yaml ps
             docker image prune -f'
 
       - name: Wait for application and validate API
@@ -100,21 +136,24 @@ jobs:
         with:
           inlineScript: |
             az vm run-command invoke \
-              --resource-group '${{ vars.AZURE_RESOURCE_GROUP || 'nirmaan-rg' }}' \
-              --name '${{ vars.AZURE_VM_NAME || 'nirmaan-vm' }}' \
+              --resource-group "$AZURE_RESOURCE_GROUP" \
+              --name "$AZURE_VM_NAME" \
               --command-id RunShellScript \
               --scripts 'set -euo pipefail
             for attempt in $(seq 1 30); do
-              login_status=$(curl -L -s -o /dev/null -w "%{http_code}" http://127.0.0.1/login)
-              if [ "$login_status" = "200" ] || [ "$login_status" = "401" ] || [ "$login_status" = "302" ]; then
-                api_status=$(curl -L -s -o /dev/null -w "%{http_code}" http://127.0.0.1/api/v1/projects)
-                echo "Login returned HTTP $login_status"
-                echo "API projects returned HTTP $api_status"
-                if [ "$api_status" = "200" ] || [ "$api_status" = "401" ]; then
-                  exit 0
-                fi
+              login_status=$(curl --max-time 5 -s -o /dev/null -w "%{http_code}" http://127.0.0.1/login || true)
+              api_status=$(curl --max-time 5 -s -o /dev/null -w "%{http_code}" http://127.0.0.1/api/v1/projects || true)
+              echo "Attempt $attempt: login=$login_status API=$api_status"
+
+              if { [ "$login_status" = "200" ] || [ "$login_status" = "401" ] || [ "$login_status" = "302" ]; } \
+                && { [ "$api_status" = "200" ] || [ "$api_status" = "401" ]; }; then
+                exit 0
               fi
-              echo "Attempt $attempt: application not ready"
+
               sleep 10
             done
+
+            docker compose --env-file /opt/nirmaan-beneficiary-360/.env.production \
+              -f /opt/nirmaan-beneficiary-360/docker-compose-prod.yaml \
+              ps
             exit 1'

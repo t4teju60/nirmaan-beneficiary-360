@@ -75,7 +75,7 @@ jobs:
           TF_VAR_repository_url: ${{ secrets.REPOSITORY_URL }}
           TF_VAR_vm_admin_ssh_public_key: ${{ secrets.VM_ADMIN_SSH_PUBLIC_KEY }}
           TF_VAR_allowed_ssh_cidr: ${{ secrets.ALLOWED_SSH_CIDR || '183.83.142.97/32' }}
-          TF_VAR_allowed_http_cidr: ${{ secrets.ALLOWED_HTTP_CIDR || '183.83.142.97/32' }}
+          TF_VAR_allowed_http_cidr: ${{ secrets.ALLOWED_HTTP_CIDR || '0.0.0.0/0' }}
           TF_VAR_storage_account_name: ${{ secrets.STORAGE_ACCOUNT_NAME }}
           TF_VAR_backend_image: ghcr.io/${{ github.repository_owner }}/nirmaan-backend
           TF_VAR_frontend_image: ghcr.io/${{ github.repository_owner }}/nirmaan-frontend
@@ -113,7 +113,7 @@ jobs:
               --resource-group "$VM_RESOURCE_GROUP" \
               --name "$VM_NAME" \
               --command-id RunShellScript \
-              --scripts 'set -e; cloud-init status --wait; cloud-init status; docker --version; docker compose version; test -f /opt/nirmaan-beneficiary-360/.env.production' \
+              --scripts 'set -euo pipefail; cloud-init status --wait; systemctl enable --now docker; docker --version; docker compose version; test -f /opt/nirmaan-beneficiary-360/.env.production; test -f /opt/nirmaan-beneficiary-360/docker-compose-prod.yaml' \
               --output json
 
             echo "VM public IP: $PUBLIC_IP"
