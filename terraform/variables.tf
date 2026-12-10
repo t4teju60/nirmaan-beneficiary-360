@@ -58,10 +58,16 @@ variable "backend_image" {
 variable "frontend_image" {
   description = "GHCR frontend image name including repository, without tag"
   type        = string
-  default     = "ghcr.io/your-org/nirmaan-frontend"
+  default     = "ghcr.io/t4teju60/nirmaan-frontend"
 }
 
 variable "allowed_ssh_cidr" {
+  description = "Public CIDR allowed to use SSH"
+  type        = string
+  default     = "0.0.0.0/0"
+}
+
+variable "allowed_http_cidr" {
   description = "Public CIDR allowed to use SSH"
   type        = string
   default     = "0.0.0.0/0"
