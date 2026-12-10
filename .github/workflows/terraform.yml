@@ -96,20 +96,24 @@ jobs:
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         run: terraform output
 
+      - name: Read Terraform outputs
+        if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          echo "VM_RESOURCE_GROUP=$(terraform output -raw resource_group_name)" >> "$GITHUB_ENV"
+          echo "VM_NAME=$(terraform output -raw vm_name)" >> "$GITHUB_ENV"
+          echo "PUBLIC_IP=$(terraform output -raw public_ip_address)" >> "$GITHUB_ENV"
+
       - name: Verify VM bootstrap
         if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
         uses: azure/CLI@v2
         with:
           inlineScript: |
-            VM_RESOURCE_GROUP=$(terraform output -raw resource_group_name)
-            VM_NAME=$(terraform output -raw vm_name)
-            PUBLIC_IP=$(terraform output -raw public_ip_address)
-
             az vm run-command invoke \
               --resource-group "$VM_RESOURCE_GROUP" \
               --name "$VM_NAME" \
               --command-id RunShellScript \
-              --scripts "set -euo pipefail; cloud-init status --wait; cloud-init status; docker --version; docker compose version; test -f /opt/nirmaan-beneficiary-360/.env.production" \
+              --scripts 'set -e; cloud-init status --wait; cloud-init status; docker --version; docker compose version; test -f /opt/nirmaan-beneficiary-360/.env.production' \
               --output json
 
             echo "VM public IP: $PUBLIC_IP"
