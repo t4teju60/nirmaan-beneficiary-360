@@ -28,6 +28,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Validate deployment files
+        shell: bash
+        run: |
+          test -f docker-compose-prod.yaml || { echo "Missing docker-compose-prod.yaml in repository root"; exit 1; }
+          test -f caddy/Caddyfile || { echo "Missing caddy/Caddyfile; Compose mounts this file into Caddy"; exit 1; }
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
@@ -43,36 +49,40 @@ jobs:
         uses: azure/CLI@v2
         with:
           inlineScript: |
+            set -euo pipefail
             IP=$(az vm list-ip-addresses \
               --resource-group "$AZURE_RESOURCE_GROUP" \
               --name "$AZURE_VM_NAME" \
               --query '[0].virtualMachine.network.publicIpAddresses[0].ipAddress' -o tsv)
-            test -n "$IP"
+            test -n "$IP" || { echo "Could not resolve Azure VM public IP"; exit 1; }
             echo "ip=$IP" >> "$GITHUB_OUTPUT"
 
-      # Run Command executes as root. No interactive SSH or manual Docker setup.
-      - name: Bootstrap and verify Docker on Azure VM
+      # Run Command executes as root on the VM. It installs Docker if needed,
+      # but deliberately does not assume that the application directory exists.
+      - name: Bootstrap Docker on Azure VM
         uses: azure/CLI@v2
         with:
           inlineScript: |
+            set -euo pipefail
             az vm run-command invoke \
               --resource-group "$AZURE_RESOURCE_GROUP" \
               --name "$AZURE_VM_NAME" \
               --command-id RunShellScript \
               --scripts 'set -euo pipefail
-            if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
-              apt-get update
-              apt-get install -y ca-certificates curl
+            export DEBIAN_FRONTEND=noninteractive
+            apt-get update
+            apt-get install -y ca-certificates curl git
+            if ! command -v docker >/dev/null 2>&1; then
               curl -fsSL https://get.docker.com -o /tmp/get-docker.sh
               sh /tmp/get-docker.sh
               rm -f /tmp/get-docker.sh
             fi
+            if ! docker compose version >/dev/null 2>&1; then
+              apt-get install -y docker-compose-plugin
+            fi
             systemctl enable --now docker
             docker --version
-            docker compose version
-            test -d /opt/nirmaan-beneficiary-360
-            test -f /opt/nirmaan-beneficiary-360/docker-compose-prod.yaml
-            test -f /opt/nirmaan-beneficiary-360/.env.production'
+            docker compose version'
 
       - name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
@@ -105,22 +115,45 @@ jobs:
         uses: azure/CLI@v2
         with:
           inlineScript: |
+            set -euo pipefail
             az vm run-command invoke \
               --resource-group "$AZURE_RESOURCE_GROUP" \
               --name "$AZURE_VM_NAME" \
               --command-id RunShellScript \
               --scripts 'set -euo pipefail
             APP_DIR=/opt/nirmaan-beneficiary-360
-            cd "$APP_DIR"
-            if [ -d .git ]; then
-              git pull --ff-only
+            VM_IP="${{ steps.vm-ip.outputs.ip }}"
+            BACKEND_IMAGE="ghcr.io/${{ env.IMAGE_BACKEND }}:${{ github.sha }}"
+            FRONTEND_IMAGE="ghcr.io/${{ env.IMAGE_FRONTEND }}:${{ github.sha }}"
+
+            test -n "$VM_IP"
+            install -d -m 0755 "$APP_DIR"
+
+            # Populate the VM directory from the repository. REPOSITORY_URL is
+            # the same repository URL already used by the Terraform cloud-init.
+            if [ ! -d "$APP_DIR/.git" ]; then
+              if [ -z "${{ secrets.REPOSITORY_URL }}" ]; then
+                echo "REPOSITORY_URL GitHub secret is required to clone the application repository."
+                exit 1
+              fi
+              rmdir "$APP_DIR" 2>/dev/null || true
+              git clone --depth 1 "${{ secrets.REPOSITORY_URL }}" "$APP_DIR"
+            else
+              git -C "$APP_DIR" fetch --depth 1 origin main
+              git -C "$APP_DIR" reset --hard origin/main
             fi
 
-            VM_IP="${{ steps.vm-ip.outputs.ip }}"
-            test -n "$VM_IP"
+            cd "$APP_DIR"
+            test -f docker-compose-prod.yaml || { echo "docker-compose-prod.yaml was not found in $APP_DIR"; exit 1; }
+            test -f caddy/Caddyfile || { echo "caddy/Caddyfile was not found; Caddy cannot start without it"; exit 1; }
+            test -f .env.production || { echo ".env.production is missing. VM cloud-init must create it with the database password and JWT secret; do not deploy with empty credentials."; exit 1; }
 
-            sed -i "/^APP_DOMAIN=/d;/^CORS_ORIGIN=/d" .env.production
-            printf "APP_DOMAIN=%s\nCORS_ORIGIN=http://%s\n" "$VM_IP" "$VM_IP" >> .env.production
+            # Update only the deployment-specific values. Preserve DB credentials
+            # and other application settings created by Terraform cloud-init.
+            sed -i "/^APP_DOMAIN=/d;/^CORS_ORIGIN=/d;/^BACKEND_IMAGE=/d;/^FRONTEND_IMAGE=/d" .env.production
+            printf "APP_DOMAIN=%s\nCORS_ORIGIN=http://%s\nBACKEND_IMAGE=%s\nFRONTEND_IMAGE=%s\n" \
+              "$VM_IP" "$VM_IP" "$BACKEND_IMAGE" "$FRONTEND_IMAGE" >> .env.production
+            chmod 600 .env.production
 
             printf %s "${{ secrets.GHCR_PAT }}" | docker login ghcr.io \
               -u "${{ secrets.GHCR_USERNAME }}" --password-stdin
@@ -131,29 +164,30 @@ jobs:
             docker compose --env-file .env.production -f docker-compose-prod.yaml ps
             docker image prune -f'
 
-      - name: Wait for application and validate API
+      - name: Wait for application and validate
         uses: azure/CLI@v2
         with:
           inlineScript: |
+            set -euo pipefail
             az vm run-command invoke \
               --resource-group "$AZURE_RESOURCE_GROUP" \
               --name "$AZURE_VM_NAME" \
               --command-id RunShellScript \
               --scripts 'set -euo pipefail
+            APP_DIR=/opt/nirmaan-beneficiary-360
             for attempt in $(seq 1 30); do
               login_status=$(curl --max-time 5 -s -o /dev/null -w "%{http_code}" http://127.0.0.1/login || true)
               api_status=$(curl --max-time 5 -s -o /dev/null -w "%{http_code}" http://127.0.0.1/api/v1/projects || true)
               echo "Attempt $attempt: login=$login_status API=$api_status"
 
-              if { [ "$login_status" = "200" ] || [ "$login_status" = "401" ] || [ "$login_status" = "302" ]; } \
+              if { [ "$login_status" = "200" ] || [ "$login_status" = "301" ] || [ "$login_status" = "302" ] || [ "$login_status" = "401" ]; } \
                 && { [ "$api_status" = "200" ] || [ "$api_status" = "401" ]; }; then
                 exit 0
               fi
-
               sleep 10
             done
 
-            docker compose --env-file /opt/nirmaan-beneficiary-360/.env.production \
-              -f /opt/nirmaan-beneficiary-360/docker-compose-prod.yaml \
-              ps
+            echo "Application health check failed. Container status and recent logs:"
+            docker compose --env-file "$APP_DIR/.env.production" -f "$APP_DIR/docker-compose-prod.yaml" ps
+            docker compose --env-file "$APP_DIR/.env.production" -f "$APP_DIR/docker-compose-prod.yaml" logs --tail=100
             exit 1'
