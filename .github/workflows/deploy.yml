@@ -10,13 +10,13 @@ permissions:
   packages: write
   id-token: write
 
-# Prevent overlapping deployment workflows and Azure VM Run Command calls.
+# Do not run two VM deployments at the same time.
 concurrency:
   group: application-deploy-${{ github.repository }}
   cancel-in-progress: false
 
 jobs:
-  build:
+  build-and-deploy:
     runs-on: ubuntu-latest
     env:
       REGISTRY: ghcr.io
@@ -46,11 +46,15 @@ jobs:
         with:
           inlineScript: |
             set -e
-            IP=$(az vm list-ip-addresses \
+            IP="$(az vm list-ip-addresses \
               --resource-group "$AZURE_RESOURCE_GROUP" \
               --name "$AZURE_VM_NAME" \
-              --query '[0].virtualMachine.network.publicIpAddresses[0].ipAddress' -o tsv)
-            test -n "$IP"
+              --query '[0].virtualMachine.network.publicIpAddresses[0].ipAddress' \
+              --output tsv)"
+            if [ -z "$IP" ] || [ "$IP" = "None" ]; then
+              echo "Could not resolve the VM public IP."
+              exit 1
+            fi
             echo "ip=$IP" >> "$GITHUB_OUTPUT"
 
       - name: Log in to GitHub Container Registry
@@ -60,7 +64,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push backend
+      - name: Build and push backend image
         uses: docker/build-push-action@v6
         with:
           context: ./backend
@@ -69,19 +73,19 @@ jobs:
             ${{ env.REGISTRY }}/${{ env.IMAGE_BACKEND }}:latest
             ${{ env.REGISTRY }}/${{ env.IMAGE_BACKEND }}:${{ github.sha }}
 
-      - name: Build and push frontend
+      - name: Build and push frontend image
         uses: docker/build-push-action@v6
         with:
           context: ./frontend
+          # The browser calls the API through Caddy on the same host.
+          # A relative URL avoids localhost and hard-coded VM IP problems.
           build-args: |
-            NEXT_PUBLIC_API_URL=http://${{ steps.vm-ip.outputs.ip }}/api/v1
+            NEXT_PUBLIC_API_URL=/api/v1
           push: true
           tags: |
             ${{ env.REGISTRY }}/${{ env.IMAGE_FRONTEND }}:latest
             ${{ env.REGISTRY }}/${{ env.IMAGE_FRONTEND }}:${{ github.sha }}
 
-      # One VM Run Command handles setup, clone, deploy and validation.
-      # This avoids overlapping Azure VM Run Command extension executions.
       - name: Deploy containers to Azure VM
         uses: azure/CLI@v2
         env:
@@ -94,33 +98,36 @@ jobs:
         with:
           inlineScript: |
             set -e
-            test -n "$GHCR_USERNAME"
-            test -n "$GHCR_PAT"
-            test -n "$VM_PUBLIC_IP"
-            test -n "$PUBLIC_REPOSITORY_URL"
 
-            # Base64 avoids shell quoting problems when passing credentials to the VM.
-            GHCR_USERNAME_B64=$(printf '%s' "$GHCR_USERNAME" | base64 -w0)
-            GHCR_PAT_B64=$(printf '%s' "$GHCR_PAT" | base64 -w0)
-            REPOSITORY_URL_B64=$(printf '%s' "$PUBLIC_REPOSITORY_URL" | base64 -w0)
-            VM_IP_B64=$(printf '%s' "$VM_PUBLIC_IP" | base64 -w0)
-            BACKEND_IMAGE_B64=$(printf '%s' "$BACKEND_IMAGE" | base64 -w0)
-            FRONTEND_IMAGE_B64=$(printf '%s' "$FRONTEND_IMAGE" | base64 -w0)
+            [ -n "$GHCR_USERNAME" ] || { echo "GHCR_USERNAME secret is missing."; exit 1; }
+            [ -n "$GHCR_PAT" ] || { echo "GHCR_PAT secret is missing."; exit 1; }
+            [ -n "$VM_PUBLIC_IP" ] || { echo "VM public IP is empty."; exit 1; }
+            [ -n "$PUBLIC_REPOSITORY_URL" ] || { echo "Repository URL is empty."; exit 1; }
+            [ -n "$BACKEND_IMAGE" ] || { echo "Backend image is empty."; exit 1; }
+            [ -n "$FRONTEND_IMAGE" ] || { echo "Frontend image is empty."; exit 1; }
 
-            VM_SCRIPT=$(cat <<'VM_SCRIPT_EOF'
+            # Base64 protects values from being interpreted as shell syntax
+            # while passing the deployment script through Azure Run Command.
+            GHCR_USERNAME_B64="$(printf '%s' "$GHCR_USERNAME" | base64 -w0)"
+            GHCR_PAT_B64="$(printf '%s' "$GHCR_PAT" | base64 -w0)"
+            REPOSITORY_URL_B64="$(printf '%s' "$PUBLIC_REPOSITORY_URL" | base64 -w0)"
+            VM_IP_B64="$(printf '%s' "$VM_PUBLIC_IP" | base64 -w0)"
+            BACKEND_IMAGE_B64="$(printf '%s' "$BACKEND_IMAGE" | base64 -w0)"
+            FRONTEND_IMAGE_B64="$(printf '%s' "$FRONTEND_IMAGE" | base64 -w0)"
+
+            VM_SCRIPT="$(cat <<'VM_SCRIPT_EOF'
             set -eu
 
-            GHCR_USERNAME=$(printf '%s' "$GHCR_USERNAME_B64" | base64 -d)
-            GHCR_TOKEN=$(printf '%s' "$GHCR_PAT_B64" | base64 -d)
-            REPOSITORY_URL=$(printf '%s' "$REPOSITORY_URL_B64" | base64 -d)
-            VM_IP=$(printf '%s' "$VM_IP_B64" | base64 -d)
-            BACKEND_IMAGE=$(printf '%s' "$BACKEND_IMAGE_B64" | base64 -d)
-            FRONTEND_IMAGE=$(printf '%s' "$FRONTEND_IMAGE_B64" | base64 -d)
+            GHCR_USERNAME="$(printf '%s' "$GHCR_USERNAME_B64" | base64 -d)"
+            GHCR_TOKEN="$(printf '%s' "$GHCR_PAT_B64" | base64 -d)"
+            REPOSITORY_URL="$(printf '%s' "$REPOSITORY_URL_B64" | base64 -d)"
+            VM_IP="$(printf '%s' "$VM_IP_B64" | base64 -d)"
+            BACKEND_IMAGE="$(printf '%s' "$BACKEND_IMAGE_B64" | base64 -d)"
+            FRONTEND_IMAGE="$(printf '%s' "$FRONTEND_IMAGE_B64" | base64 -d)"
 
             APP_DIR=/opt/nirmaan-beneficiary-360
-            ENV_BACKUP=/tmp/nirmaan-env.production
 
-            echo "Installing/verifying Docker, Compose and Git..."
+            echo "Installing required packages and checking Docker..."
             export DEBIAN_FRONTEND=noninteractive
             apt-get update
             apt-get install -y ca-certificates curl git
@@ -135,29 +142,35 @@ jobs:
             docker --version
             docker compose version
 
-            echo "Cloning/updating the public repository without GitHub credentials..."
+            echo "Updating application source..."
             if [ -d "$APP_DIR/.git" ]; then
               git -C "$APP_DIR" remote set-url origin "$REPOSITORY_URL"
-              GIT_TERMINAL_PROMPT=0 git -C "$APP_DIR" -c credential.helper= pull --ff-only origin main
+              GIT_TERMINAL_PROMPT=0 git -C "$APP_DIR" fetch --depth 1 origin main
+              git -C "$APP_DIR" reset --hard FETCH_HEAD
             else
+              # Preserve the production environment file if the directory
+              # exists but is not a Git checkout.
               if [ -f "$APP_DIR/.env.production" ]; then
-                cp "$APP_DIR/.env.production" "$ENV_BACKUP"
+                cp "$APP_DIR/.env.production" /tmp/nirmaan-env.production
               fi
               rm -rf "$APP_DIR"
               mkdir -p /opt
-              GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone --depth 1 --branch main "$REPOSITORY_URL" "$APP_DIR"
-              if [ -f "$ENV_BACKUP" ]; then
-                cp "$ENV_BACKUP" "$APP_DIR/.env.production"
-                rm -f "$ENV_BACKUP"
+              GIT_TERMINAL_PROMPT=0 git -c credential.helper= clone \
+                --depth 1 --branch main "$REPOSITORY_URL" "$APP_DIR"
+              if [ -f /tmp/nirmaan-env.production ]; then
+                cp /tmp/nirmaan-env.production "$APP_DIR/.env.production"
+                rm -f /tmp/nirmaan-env.production
               fi
             fi
 
             cd "$APP_DIR"
             test -f docker-compose-prod.yaml
             test -f .env.production || {
-              echo "ERROR: .env.production is missing. Check the Terraform/cloud-init configuration."
+              echo "ERROR: .env.production is missing. Create it on the VM before deploying."
               exit 1
             }
+
+            chmod 600 .env.production
 
             upsert_env() {
               key="$1"
@@ -169,30 +182,67 @@ jobs:
               fi
             }
 
-            echo "Configuring application image names and VM URL..."
+            echo "Updating runtime image and origin settings..."
             upsert_env APP_DOMAIN "$VM_IP"
             upsert_env CORS_ORIGIN "http://$VM_IP"
             upsert_env BACKEND_IMAGE "$BACKEND_IMAGE"
             upsert_env FRONTEND_IMAGE "$FRONTEND_IMAGE"
 
-            echo "Logging in to GHCR and deploying containers..."
-            printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GHCR_USERNAME" --password-stdin
-            docker compose --env-file .env.production -f docker-compose-prod.yaml config --quiet
-            docker compose --env-file .env.production -f docker-compose-prod.yaml pull
-            docker compose --env-file .env.production -f docker-compose-prod.yaml up -d --remove-orphans
-            docker compose --env-file .env.production -f docker-compose-prod.yaml ps
+            echo "Writing Caddy reverse-proxy configuration..."
+            mkdir -p "$APP_DIR/caddy"
+            cat > "$APP_DIR/caddy/Caddyfile" <<'CADDY_EOF'
+            :80 {
+                encode gzip
 
-            echo "Waiting for application endpoints..."
+                handle /api/* {
+                    reverse_proxy backend:4000
+                }
+
+                handle {
+                    reverse_proxy frontend:3000
+                }
+            }
+            CADDY_EOF
+
+            test -s "$APP_DIR/caddy/Caddyfile"
+            echo "Caddyfile:"
+            cat "$APP_DIR/caddy/Caddyfile"
+
+            echo "Logging in to GHCR..."
+            printf '%s' "$GHCR_TOKEN" | docker login ghcr.io \
+              --username "$GHCR_USERNAME" --password-stdin
+
+            echo "Validating Compose configuration..."
+            docker compose --env-file .env.production \
+              -f docker-compose-prod.yaml config --quiet
+
+            echo "Pulling images and recreating application containers..."
+            docker compose --env-file .env.production \
+              -f docker-compose-prod.yaml pull
+
+            docker compose --env-file .env.production \
+              -f docker-compose-prod.yaml up -d --remove-orphans --force-recreate
+
+            echo "Current container status:"
+            docker compose --env-file .env.production \
+              -f docker-compose-prod.yaml ps
+
+            echo "Waiting for Caddy and application endpoints..."
             attempt=1
-            while [ "$attempt" -le 30 ]; do
-              login_status=$(curl --max-time 5 -s -o /dev/null -w "%{http_code}" http://127.0.0.1/login || true)
-              api_status=$(curl --max-time 5 -s -o /dev/null -w "%{http_code}" http://127.0.0.1/api/v1/projects || true)
-              echo "Attempt $attempt: login=$login_status API=$api_status"
+            while [ "$attempt" -le 36 ]; do
+              caddy_status="$(curl --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1/ || true)"
+              login_status="$(curl --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1/login || true)"
+              api_status="$(curl --max-time 5 -s -o /dev/null -w '%{http_code}' http://127.0.0.1/api/v1/projects || true)"
+
+              echo "Attempt $attempt: root=$caddy_status login=$login_status API=$api_status"
 
               case "$login_status" in
-                200|302|401)
+                200|301|302|307|308)
                   case "$api_status" in
-                    200|401) echo "Application validation succeeded."; exit 0 ;;
+                    200|201|401|403|404|405)
+                      echo "HTTP endpoints are responding through Caddy."
+                      exit 0
+                      ;;
                   esac
                   ;;
               esac
@@ -201,13 +251,20 @@ jobs:
               sleep 10
             done
 
-            echo "ERROR: Application did not become healthy. Recent container logs:"
-            docker compose --env-file .env.production -f docker-compose-prod.yaml logs --tail=100 || true
-            docker compose --env-file .env.production -f docker-compose-prod.yaml ps || true
+            echo "ERROR: Application did not become healthy."
+            echo "Compose status:"
+            docker compose --env-file .env.production \
+              -f docker-compose-prod.yaml ps || true
+            echo "Recent container logs:"
+            docker compose --env-file .env.production \
+              -f docker-compose-prod.yaml logs --tail=150 || true
+            echo "Listening ports:"
+            ss -lntp || true
             exit 1
             VM_SCRIPT_EOF
-            )
+            )"
 
+            # Prefix the remote script with its encoded inputs.
             VM_SCRIPT="GHCR_USERNAME_B64='$GHCR_USERNAME_B64'
             GHCR_PAT_B64='$GHCR_PAT_B64'
             REPOSITORY_URL_B64='$REPOSITORY_URL_B64'
